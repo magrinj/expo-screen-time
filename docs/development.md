@@ -103,6 +103,22 @@ and monitoring can only be truly verified on a **physical device**. Builds and
 typechecks on the simulator are necessary but not sufficient — say so explicitly
 when you can't verify runtime behavior.
 
+## Android DNS filter
+
+The example opts into `android.vpnDnsFilter`. Build normal debug and release
+variants; no Gradle preview property is needed. The `/web-preview` example route
+uses the public API and shows a disclosure before VPN consent. Validate the
+plugin with opt-in off and on, including a web-only feature build and repeated
+prebuilds. The default merged manifest must not declare the VPN service.
+
+The filter uses `systemExempted`, with fixed `whenNoVpn` boot recovery and no
+always-on or lockdown support. Test fresh blocked and allowed DNS queries over
+UDP/TCP and IPv4/IPv6, rule changes during an active browser connection, consent
+cancellation, revocation, and process restart. Keep evidence and limitations in
+ignored `.proofs/`; a short run never establishes eight-hour endurance or
+physical-device battery behavior. Old experimental drivers are archived test
+material and are not compatible with production builds.
+
 ## Example app as test bench
 
 `example/` is an expo-router app with one tab per feature area (`blocking`,

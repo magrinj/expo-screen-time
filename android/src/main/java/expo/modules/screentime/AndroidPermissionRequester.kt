@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -28,6 +29,7 @@ import expo.modules.screentime.PermissionSteps.Kind
 import expo.modules.screentime.PermissionSteps.Status
 import expo.modules.screentime.PermissionSteps.Step
 import expo.modules.screentime.PermissionSteps.StepId
+import expo.modules.screentime.web.WebState
 
 /**
  * Reads and requests the Android permission steps. The model (which steps,
@@ -72,6 +74,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
   /** The `accessibility` step's return-after-permission watch; same lifetime rules as [appOpsWatch]. */
   @Volatile
   private var accessibilityWatch: ContentObserver? = null
+  private var vpnDone: (() -> Unit)? = null
 
   // MARK: - Entry points
 
@@ -88,7 +91,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
     val current = steps(features, child)
     val id = step ?: PermissionSteps.nextStep(current)
     val target = current.firstOrNull { it.id == id }
-    if (target == null || target.status == Status.granted || !target.canPrompt) {
+    if (target == null || (target.status == Status.granted && !(step == StepId.vpn && build().vpn)) || !target.canPrompt) {
       promise.resolve(PermissionSteps.response(current))
       return
     }
@@ -96,6 +99,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
     store.markPermissionRequested(target.id.name)
     when (target.id) {
       StepId.notifications -> requestNotifications(resolveFresh)
+      StepId.vpn -> requestVpn(resolveFresh)
       else -> openScreen(target.id, resolveFresh)
     }
   }
@@ -116,6 +120,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
     stopWatchingAppOps()
     stopWatchingAccessibility()
     synchronized(waiters) { waiters.clear() }
+    vpnDone = null
   }
 
   // MARK: - Statuses
@@ -123,28 +128,34 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
   private fun steps(features: List<PermissionSteps.Feature>, child: Boolean): List<Step> {
     val device = PermissionSteps.Device(Build.VERSION.SDK_INT, VendorAutostart.screens().isNotEmpty())
     return PermissionSteps.plan(features, child, device, build()).map { plan ->
-      val (status, canPrompt) = read(plan.id)
-      val error = if (status == Status.granted) null else store.permissionError(plan.id.name)?.let { PermissionSteps.StepError(it.first, it.second) }
-      Step(plan.id, status, plan.required, plan.kind, error, canPrompt)
+      val step = read(plan)
+      val error = if (step.status == Status.granted) null else store.permissionError(plan.id.name)?.let { PermissionSteps.StepError(it.first, it.second) }
+      step.copy(error = error)
     }
   }
 
-  private fun read(id: StepId): Pair<Status, Boolean> = when (id) {
-    // A low-RAM (Go) device never grants the overlay: nothing to open.
-    StepId.overlay -> if (!Settings.canDrawOverlays(context) && isLowRamDevice()) Status.restricted to false
-      else toggle(id, Settings.canDrawOverlays(context), restricted = isRestrictedSettings())
-    StepId.usageAccess -> toggle(id, hasUsageAccess(), restricted = isRestrictedSettings())
-    StepId.deviceAdmin -> toggle(id, isDeviceAdminActive(), restricted = isRestrictedSettings())
-    StepId.batteryOptimization -> toggle(id, isIgnoringBatteryOptimizations(), restricted = false)
-    StepId.notifications -> notificationsStatus()
-    StepId.backgroundAutostart -> Status.unknown to true
-    // Advanced Protection first: it blocks the service whatever the toggle says. Restricted
-    // settings lock the accessibility toggle from Android 13 (two releases before the others).
-    StepId.accessibility -> when {
-      AccessibilityHealth.isBlockedByAdvancedProtection(context) -> Status.restricted to true
-      else -> toggle(id, AccessibilityHealth.isEnabled(context), restricted = isRestrictedSettings(since = Build.VERSION_CODES.TIRAMISU))
+  private fun read(plan: PermissionSteps.Plan): Step {
+    val id = plan.id
+    val (status, canPrompt) = when (id) {
+      StepId.vpn -> return store.read { WebPermissionStep.read(plan, it) }
+      // A low-RAM (Go) device never grants the overlay: nothing to open.
+      StepId.overlay -> if (!Settings.canDrawOverlays(context) && isLowRamDevice()) Status.restricted to false
+        else toggle(id, Settings.canDrawOverlays(context), restricted = isRestrictedSettings())
+      StepId.usageAccess -> toggle(id, hasUsageAccess(), restricted = isRestrictedSettings())
+      StepId.deviceAdmin -> toggle(id, isDeviceAdminActive(), restricted = isRestrictedSettings())
+      StepId.batteryOptimization -> toggle(id, isIgnoringBatteryOptimizations(), restricted = false)
+      StepId.notifications -> notificationsStatus()
+      StepId.backgroundAutostart -> Status.unknown to true
+      // Advanced Protection first: it blocks the service whatever the toggle says. Restricted
+      // settings lock the accessibility toggle from Android 13 (two releases before the others).
+      StepId.accessibility -> when {
+        AccessibilityHealth.isBlockedByAdvancedProtection(context) -> Status.restricted to true
+        else -> toggle(id, AccessibilityHealth.isEnabled(context), restricted = isRestrictedSettings(since = Build.VERSION_CODES.TIRAMISU))
+      }
+      StepId.screenTime -> Status.unknown to false
     }
-    StepId.screenTime -> Status.unknown to false
+
+    return Step(id, status, plan.required, plan.kind, canPrompt = canPrompt)
   }
 
   /**
@@ -213,6 +224,51 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
   }
 
   // MARK: - Requests
+
+  private fun requestVpn(done: () -> Unit) {
+    Handler(Looper.getMainLooper()).post {
+      if (!build().vpn) { done(); return@post }
+      if (vpnDone != null) { done(); return@post }
+      val activity = appContext.currentActivity
+      if (activity == null) {
+        store.setPermissionError("vpn", "noActivity", "No foreground activity for VPN consent; request again when the app is visible")
+        done()
+        return@post
+      }
+      val intent = try { VpnService.prepare(context) } catch (failure: Exception) {
+        vpnUnavailable(failure, done)
+        return@post
+      }
+      store.setPermissionError("vpn", null, null)
+      if (intent == null) {
+        WebFilterController.event(context, WebState.Event.prepared)
+        WebFilterController.sync(context, "permission")
+        done()
+      } else {
+        vpnDone = done
+        try { activity.startActivityForResult(intent, VPN_REQUEST) } catch (failure: Exception) {
+          vpnDone = null
+          vpnUnavailable(failure, done)
+        }
+      }
+    }
+  }
+
+  private fun vpnUnavailable(failure: Exception, done: () -> Unit) {
+    WebFilterController.event(context, WebState.Event.restricted)
+    store.setPermissionError("vpn", "restricted", failure.message ?: "VPN consent activity unavailable")
+    WebFilterController.sync(context, "permission")
+    done()
+  }
+
+  fun onVpnResult(requestCode: Int, resultCode: Int) {
+    if (requestCode != VPN_REQUEST || !build().vpn) return
+    val done = vpnDone ?: return
+    vpnDone = null
+    WebFilterController.event(context, if (resultCode == Activity.RESULT_OK) WebState.Event.dialogGranted else WebState.Event.dialogCancelled)
+    WebFilterController.sync(context, "permission")
+    done()
+  }
 
   private fun requestNotifications(done: () -> Unit) {
     val permissions = appContext.permissions
@@ -297,7 +353,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
         },
         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
       )
-      StepId.notifications, StepId.screenTime -> emptyList()
+      StepId.notifications, StepId.screenTime, StepId.vpn -> emptyList()
     }
   }
 
@@ -400,6 +456,7 @@ internal class AndroidPermissionRequester(private val appContext: AppContext, pr
   }
 
   companion object {
+    private const val VPN_REQUEST = 0x5356
     private const val OPSTR_ACCESS_RESTRICTED_SETTINGS = "android:access_restricted_settings"
     /** `Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS` (Android 10+), not in the public SDK: the one service's page, by `EXTRA_COMPONENT_NAME`. */
     private const val ACTION_ACCESSIBILITY_DETAILS_SETTINGS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"

@@ -61,6 +61,14 @@ internal object EngineController {
    * arrives, and the last intent always sees the latest state.
    */
   fun sync(context: Context, reason: String, done: ((Boolean) -> Unit)? = null) {
+    if (WebFilterController.built(context)) {
+      val completed = WebFilterController.both(done)
+      WebFilterController.sync(context, reason, completed)
+      syncEngine(context, reason, completed)
+    } else syncEngine(context, reason, done)
+  }
+
+  private fun syncEngine(context: Context, reason: String, done: ((Boolean) -> Unit)?) {
     val app = context.applicationContext
     val store = StateStore(app)
     val desired = store.engineDesired

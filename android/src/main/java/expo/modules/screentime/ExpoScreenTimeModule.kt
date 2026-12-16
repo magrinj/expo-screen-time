@@ -84,7 +84,10 @@ class ExpoScreenTimeModule : Module() {
         // Nothing to revive or observe in a build without the engine (a
         // document a previous, fuller build left behind must not start a
         // service this manifest does not declare).
-        if (!build.engine) return@let
+        if (!build.engine) {
+          if (build.vpn) WebFilterController.sync(context, "launch")
+          return@let
+        }
         // The enforcement gaps are observed at launch, as the iOS module
         // observes its authorization: the exit history (a user stop, a
         // kill), the engine's liveness and the permissions. Off the main
@@ -103,13 +106,27 @@ class ExpoScreenTimeModule : Module() {
       if (build.blocking) observe("foreground", sync = false)
     }
 
+    if (build.vpn) {
+      OnActivityResult { _, result ->
+        permissionRequester.onVpnResult(result.requestCode, result.resultCode)
+      }
+    }
+
     OnDestroy {
       permissionRequester.dispose()
       monitoring.stopObserving()
       observer.shutdown()
     }
 
-    NATIVE_FUNCTIONS.filterNot { it.name in IMPLEMENTED }.forEach { unsupported(it) }
+    val webBuilt = build.vpn
+    NATIVE_FUNCTIONS.filterNot { it.name in IMPLEMENTED || (webBuilt && it.name in WebFilterController.functions) }.forEach { unsupported(it) }
+
+    if (webBuilt) {
+      Function("blockWebDomains") { domains: List<String> -> WebFilterController.mutate(context) { it + domains } }
+      Function("unblockWebDomains") { domains: List<String> -> WebFilterController.mutate(context) { it - domains.toSet() } }
+      Function("unblockAllWebDomains") { WebFilterController.mutate(context) { emptySet() } }
+      Function("getBlockedWebDomains") { store.read { expo.modules.screentime.web.WebState.domains(it).sorted() } }
+    }
 
     // MARK: - Permissions
 
@@ -147,7 +164,7 @@ class ExpoScreenTimeModule : Module() {
         is PermissionSteps.RequestedStep.NotInBuild ->
           throw ScreenTimeException(
             ScreenTimeException.INVALID_CONFIG,
-            "The permission step '${requested.name}' needs the accessibility service, which this build does not declare (config plugin option android.accessibilityEngine); request the steps the response lists"
+            "The permission step '${requested.name}' is not declared in this build; enable config plugin option android.${if (requested.name == "vpn") "vpnDnsFilter" else "accessibilityEngine"}, or request only the steps the response lists"
           )
         is PermissionSteps.RequestedStep.Unknown ->
           throw ScreenTimeException(ScreenTimeException.INVALID_CONFIG, "Unknown permission step '${requested.name}'")
@@ -178,7 +195,7 @@ class ExpoScreenTimeModule : Module() {
       mapOf(
         "blocking" to if (build.blocking) "friction" else "none",
         "selectableKinds" to mapOf("applications" to true, "categories" to false, "webDomains" to false),
-        "webDomainBlocking" to false,
+        "webDomainBlocking" to build.vpn,
         "appRemovalProtection" to if (build.blocking) "friction" else "none",
         "appInstallationBlocking" to if (build.blocking) "friction" else "none",
         "usageReports" to build.has(Feature.usageReports),
@@ -201,9 +218,11 @@ class ExpoScreenTimeModule : Module() {
     // revoked (`permissionRevoked`, open while they are). Observed here as
     // iOS observes its authorization in this function.
     AsyncFunction("getEnforcementGaps") { since: Double?, promise: Promise ->
-      requireInBuild("getEnforcementGaps", Feature.blocking)
-      observe("getEnforcementGaps", sync = true)
-      promise.resolve(gaps.gaps(since?.toLong()))
+      if (!build.vpn) requireInBuild("getEnforcementGaps", Feature.blocking)
+      if (build.blocking) observe("getEnforcementGaps", sync = true)
+      val engineGaps = if (build.blocking) gaps.gaps(since?.toLong()) else emptyList()
+      val webGaps = if (build.vpn) WebFilterController.gaps(context, since?.toLong()) else emptyList()
+      promise.resolve(if (build.vpn) (engineGaps + webGaps).sortedBy { (it["from"] as Number).toLong() } else engineGaps)
     }
 
     // MARK: - App Control
@@ -248,8 +267,9 @@ class ExpoScreenTimeModule : Module() {
     // Lifts every active block — manual, schedule, threshold — as iOS does;
     // monitoring keeps running (BlockController.unblockAll).
     Function("unblockAll") {
-      requireInBuild("unblockAll", Feature.blocking)
-      blocks.unblockAll()
+      if (!build.vpn) requireInBuild("unblockAll", Feature.blocking)
+      if (build.blocking) blocks.unblockAll()
+      if (build.vpn) WebFilterController.mutate(context) { emptySet() }
     }
 
     Function("isBlocked") {

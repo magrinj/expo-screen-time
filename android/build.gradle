@@ -16,7 +16,6 @@ android {
     abortOnError false
   }
 }
-
 // The oldest Kotlin of a supported Expo SDK (54 to 57 ship 2.1.20): code
 // that needs a newer language or stdlib fails here, on any SDK.
 kotlin {

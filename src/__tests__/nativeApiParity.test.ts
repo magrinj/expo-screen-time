@@ -43,6 +43,9 @@ function parseKotlin(): {
   functions: Fn[];
   defined: Fn[];
   implemented: string[];
+  optionalWebDefined: Fn[];
+  optionalWebImplemented: string[];
+  optionalWebGated: boolean;
   views: string[];
   events: string[];
 } {
@@ -65,8 +68,8 @@ function parseKotlin(): {
   const events = [...module.matchAll(/^\s*Events\(([^)]*)\)/gm)].flatMap((m) =>
     [...m[1].matchAll(/"(\w+)"/g)].map((e) => e[1]),
   );
-  const defined = [
-    ...module.matchAll(/^\s*(AsyncFunction|Function)\("(\w+)"\)\s*\{([^\n]*)/gm),
+  const parseDefinitions = (source: string): Fn[] => [
+    ...source.matchAll(/^\s*(AsyncFunction|Function)\("(\w+)"\)\s*\{([^\n]*)/gm),
   ].map((m) => {
     const head = /^([^{}]*?)->/.exec(m[3])?.[1] ?? "";
     const params = [...head.matchAll(/(\w+)\s*:\s*(\w+)/g)].filter(
@@ -82,7 +85,23 @@ function parseKotlin(): {
     ...(/IMPLEMENTED: Set<String> = setOf\(([^)]*)\)/.exec(registry)?.[1] ?? "")
       .matchAll(/"(\w+)"/g),
   ].map((m) => m[1]);
-  return { functions, defined, implemented, views, events };
+  // Match the whole conditional block, including handlers with nested bodies.
+  const optionalWebBlock =
+    /^    if \(webBuilt\) \{\n[\s\S]*?^    \}/m.exec(module)?.[0] ?? "";
+  const defined = parseDefinitions(module.replace(optionalWebBlock, ""));
+  const optionalWebDefined = parseDefinitions(optionalWebBlock);
+  const optionalWeb = read(
+    "android/src/main/java/expo/modules/screentime/WebFilterController.kt",
+  );
+  const optionalWebImplemented = [
+    ...(/val functions = setOf\(([^)]*)\)/.exec(optionalWeb)?.[1] ?? "")
+      .matchAll(/"(\w+)"/g),
+  ].map((m) => m[1]);
+  const optionalWebGated = /^\s*val webBuilt = build\.vpn\s*$/m.test(module);
+  return {
+    functions, defined, implemented, optionalWebDefined, optionalWebImplemented,
+    optionalWebGated, views, events,
+  };
 }
 
 function parseTypeScript(): string[] {
@@ -128,9 +147,20 @@ describe("native API parity (TS ↔ Swift ↔ Kotlin)", () => {
     );
   });
 
+  it("optional web definitions match their registry and stay behind the manifest gate", () => {
+    expect(kotlin.optionalWebGated).toBe(true);
+    expect(kotlin.optionalWebDefined).toHaveLength(4);
+    expect(kotlin.optionalWebDefined.map((f) => f.name).sort()).toEqual(
+      [...kotlin.optionalWebImplemented].sort(),
+    );
+    expect(
+      kotlin.optionalWebImplemented.filter((name) => kotlin.implemented.includes(name)),
+    ).toEqual([]);
+  });
+
   it("each real Kotlin definition matches Swift's arity and kind", () => {
     const s = byName(swift.functions);
-    for (const f of kotlin.defined) {
+    for (const f of [...kotlin.defined, ...kotlin.optionalWebDefined]) {
       expect(f).toEqual(s[f.name]);
     }
   });

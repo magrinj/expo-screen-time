@@ -81,7 +81,7 @@ yours by Gradle. The `<queries>` intents are the launcher and home intents
 and `ACTION_VIEW` of a `market://details` link (the stores). Targeted
 `<queries>` is the form Google Play prefers.
 
-Three options, under `expo.extra.expoScreenTime.android`:
+Four options, under `expo.extra.expoScreenTime.android`:
 
 ```json
 {
@@ -91,7 +91,8 @@ Three options, under `expo.extra.expoScreenTime.android`:
         "android": {
           "parentalControl": true,
           "features": ["blocking", "monitoring"],
-          "accessibilityEngine": false
+          "accessibilityEngine": false,
+          "vpnDnsFilter": false
         }
       }
     },
@@ -105,6 +106,7 @@ Three options, under `expo.extra.expoScreenTime.android`:
 | `parentalControl` | `false` | The app is a parental-control app: adds Google Play's mandatory `isMonitoringTool` manifest flag with the value `child_monitoring` ([Play Console help](https://support.google.com/googleplay/android-developer/answer/12955211)). Play requires it in every version code of such an app; Google Play Protect then tells the user a monitoring app is installed. Turning the option off removes the entry again. |
 | `features` | every feature | The features the app uses, by the names of [`ScreenTimeFeature`](./types.mdx): `blocking`, `monitoring`, `usageReports`, `shieldOpenApp`, `appRemovalProtection`, `webDomainBlocking`. The plugin removes from your manifest (`tools:node="remove"`) every component and permission no listed feature needs; see below. An unknown name fails the prebuild. Android only: the iOS build is shaped by [`targets`](#target-selection). |
 | `accessibilityEngine` | `false` | Adds the library's `AccessibilityService` to your manifest, so the blocking engine also hears about apps opened from a **work profile**, **Private Space** or a **cloned app** (Samsung Dual Messenger), which usage access alone never reports. The engine runs exactly as without it; the service is one more detector, which the user turns on in Settings › Accessibility through the recommended [`accessibility` permission step](./api/permissions.mdx#android). **Declares `BIND_ACCESSIBILITY_SERVICE` to Google Play**: see below before turning it on. Needs `blocking` among `features`; the prebuild fails otherwise. Turning the option off removes the entry again. |
+| `vpnDnsFilter` | `false` | Adds the library's local DNS `VpnService`, so [`blockWebDomains`](./api/blocking.mdx#android-web-domains) filters domains on Android after the user grants the [`vpn` permission step](./api/permissions.mdx#android-vpn). **Declares a VpnService to Google Play**: see [below](#android-vpn-dns-filter) before turning it on. If `features` is given it must include `webDomainBlocking`. Turning the option off removes the service again. |
 
 ### Features [#android-features]
 
@@ -119,7 +121,8 @@ rest of what this library declares leaves the merged manifest:
 | `monitoring` | The engine service, its restart receiver and their permissions (`PACKAGE_USAGE_STATS`, `FOREGROUND_SERVICE_SPECIAL_USE`). No shield, no overlay permission, no device admin: schedules and thresholds record events only. |
 | `usageReports` | `PACKAGE_USAGE_STATS`. |
 | `appRemovalProtection` | The device-admin receiver. |
-| `shieldOpenApp`, `webDomainBlocking` | Nothing of their own (the first is a property of the shield, the second is not implemented on Android). |
+| `shieldOpenApp` | A property of the shield; no additional component. |
+| `webDomainBlocking` | The restart receiver; the DNS VPN service requires the separate `vpnDnsFilter` opt-in below. |
 
 Omit the option and the manifest is the library's, as before. An empty array
 keeps only what the selection store and the picker need. The entries are
@@ -222,6 +225,40 @@ own `res/values` to localise them. The default description says only what the
 service itself does; your app's data practices go in your override, and only
 when they are true, since Play reads it against your declaration. Nothing changes for apps that do not opt
 in: the default build is byte-identical.
+
+### The DNS VPN filter [#android-vpn-dns-filter]
+
+The option is off by default. Opt in and rebuild the native app:
+
+```json
+{
+  "expo": {
+    "extra": {
+      "expoScreenTime": {
+        "android": { "vpnDnsFilter": true, "features": ["webDomainBlocking"] }
+      }
+    }
+  }
+}
+```
+
+Omit `features` to keep all other features too. If supplied, it must include
+`webDomainBlocking` when `vpnDnsFilter` is true. The plugin adds the DNS
+`VpnService`, guarded by `BIND_VPN_SERVICE`, with a `systemExempted` foreground
+service and `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`; it also ensures network
+permissions and the restart receiver. Turning the option off removes the VPN
+service and its foreground-service permission (unless explicitly requested by
+the app). Shared network permissions are retained for other plugins.
+Default builds declare no VPN service. App blocking and DNS filtering share one
+protection notification, customizable with the `expo_st_notice_*` strings.
+
+Declaring a VpnService changes Google Play review: complete its VPN declaration,
+provide the requested consent-flow video, and explain the use in the listing and
+an in-app prominent disclosure **before** requesting `vpn`. The consumer is
+responsible for its eligibility and disclosures. The local filter inspects DNS
+names; it does not route web content through a remote VPN server. Explain that
+it uses the profile's VPN slot and excludes the host app. See the
+[coverage and bypass limits](./api/blocking.mdx#android-web-domains).
 
 ## Using with Other Apple Targets
 
