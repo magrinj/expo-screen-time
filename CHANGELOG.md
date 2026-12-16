@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/magrinj/expo-screen-time/compare/v0.4.0...v0.5.0) (2026-12-16)
+
+
+### Features
+
+* **android:** ship opt-in DNS web-domain filtering ([#7](https://github.com/magrinj/expo-screen-time/issues/7)) ([dbba36f](https://github.com/magrinj/expo-screen-time/commit/dbba36f68b7a90fe2f5a83e8ff5e1146bf34a7dd))
+
 ## [0.4.0](https://github.com/magrinj/expo-screen-time/compare/v0.3.0...v0.4.0) (2026-11-23)
 
 
