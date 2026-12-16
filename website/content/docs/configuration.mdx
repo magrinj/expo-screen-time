@@ -81,7 +81,7 @@ yours by Gradle. The `<queries>` intents are the launcher and home intents
 and `ACTION_VIEW` of a `market://details` link (the stores). Targeted
 `<queries>` is the form Google Play prefers.
 
-Three options, under `expo.extra.expoScreenTime.android`:
+Four options, under `expo.extra.expoScreenTime.android`:
 
 ```json
 {
@@ -91,7 +91,8 @@ Three options, under `expo.extra.expoScreenTime.android`:
         "android": {
           "parentalControl": true,
           "features": ["blocking", "monitoring"],
-          "accessibilityEngine": false
+          "accessibilityEngine": false,
+          "vpnDnsFilter": false
         }
       }
     },
@@ -105,6 +106,7 @@ Three options, under `expo.extra.expoScreenTime.android`:
 | `parentalControl` | `false` | The app is a parental-control app: adds Google Play's mandatory `isMonitoringTool` manifest flag with the value `child_monitoring` ([Play Console help](https://support.google.com/googleplay/android-developer/answer/12955211)). Play requires it in every version code of such an app; Google Play Protect then tells the user a monitoring app is installed. Turning the option off removes the entry again. |
 | `features` | every feature | The features the app uses, by the names of [`ScreenTimeFeature`](./types.mdx): `blocking`, `monitoring`, `usageReports`, `shieldOpenApp`, `appRemovalProtection`, `webDomainBlocking`. The plugin removes from your manifest (`tools:node="remove"`) every component and permission no listed feature needs; see below. An unknown name fails the prebuild. Android only: the iOS build is shaped by [`targets`](#target-selection). |
 | `accessibilityEngine` | `false` | Adds the library's `AccessibilityService` to your manifest, so the blocking engine also hears about apps opened from a **work profile**, **Private Space** or a **cloned app** (Samsung Dual Messenger), which usage access alone never reports. The engine runs exactly as without it; the service is one more detector, which the user turns on in Settings › Accessibility through the recommended [`accessibility` permission step](./api/permissions.mdx#android). **Declares `BIND_ACCESSIBILITY_SERVICE` to Google Play**: see below before turning it on. Needs `blocking` among `features`; the prebuild fails otherwise. Turning the option off removes the entry again. |
+| `vpnDnsFilter` | `false` | Adds the library's local DNS `VpnService`, so [`blockWebDomains`](./api/blocking.mdx#android-web-domains) filters domains on Android after the user grants the [`vpn` permission step](./api/permissions.mdx#android-vpn). **Declares a VpnService to Google Play**: see [below](#android-vpn-dns-filter) before turning it on. If `features` is given it must include `webDomainBlocking`. Turning the option off removes the service again. |
 
 ### Features [#android-features]
 
@@ -224,10 +226,6 @@ service itself does; your app's data practices go in your override, and only
 when they are true, since Play reads it against your declaration. Nothing changes for apps that do not opt
 in: the default build is byte-identical.
 
-## Using with Other Apple Targets
-
-`expo-screen-time` adds its extension targets to the Xcode project directly via Expo's config-plugin system, so it's self-contained and coexists with other plugins that edit the project (including `@bacons/apple-targets` if you use it for widgets or other extensions). No extra wiring is required.
-
 ### The DNS VPN filter [#android-vpn-dns-filter]
 
 The option is off by default. Opt in and rebuild the native app:
@@ -261,3 +259,7 @@ responsible for its eligibility and disclosures. The local filter inspects DNS
 names; it does not route web content through a remote VPN server. Explain that
 it uses the profile's VPN slot and excludes the host app. See the
 [coverage and bypass limits](./api/blocking.mdx#android-web-domains).
+
+## Using with Other Apple Targets
+
+`expo-screen-time` adds its extension targets to the Xcode project directly via Expo's config-plugin system, so it's self-contained and coexists with other plugins that edit the project (including `@bacons/apple-targets` if you use it for widgets or other extensions). No extra wiring is required.
